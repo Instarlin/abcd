@@ -1,3 +1,4 @@
+import argparse
 import base64
 import io
 import json
@@ -9,6 +10,7 @@ import zipfile
 import zlib
 from dataclasses import asdict, dataclass, field
 from glob import glob
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
@@ -29,18 +31,21 @@ from sklearn.metrics import roc_auc_score
 import matplotlib.pyplot as plt
 
 
-from dinov3.models.vision_transformer import vit_base
+try:
+    from dinov3.models.vision_transformer import vit_base
+except ModuleNotFoundError:  # packaged version where dinov3 lives inside ml
+    from .dinov3.models.vision_transformer import vit_base
 
 
-
+BASE_DIR = Path(__file__).resolve().parent
 MODELS = [
-        ("covid19",      r"./weights/model"),
-        ("aneurysm_TAA", r"./weights/model"),
-        ("pleural_eff",  r"./weights/model"),
-        ("medDINOv3", r"./weights/model_meddinov3.pth")
-    ]
+    ("covid19",      str(BASE_DIR / "weights/model")),
+    ("aneurysm_TAA", str(BASE_DIR / "weights/model")),
+    ("pleural_eff",  str(BASE_DIR / "weights/model")),
+    ("medDINOv3",    str(BASE_DIR / "weights/model_meddinov3.pth")),
+]
 
-STATS = "./stats/stats.npz"
+STATS = str(BASE_DIR / "stats/stats.npz")
 
 RECOMMENDED_PROFILES = {
     "fast_debug": {
@@ -1542,23 +1547,41 @@ def _list_patient_dirs(root: str) -> List[str]:
 
     return sorted(candidates)
 
-def main():
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    profile = 'fast_debug'
-    thr = 0.55
-    input_path = r""
+def run_inference_from_path(
+    input_path: str,
+    profile: str = "fast_debug",
+    thr: float = 0.55,
+    cleanup: bool = True,
+    device: Optional[torch.device] = None,
+) -> bytes:
+    """Runs inference for a given dataset path or archive and returns XLSX bytes."""
 
-    temp_dir = None
+    if not input_path:
+        raise ValueError("input_path must be provided")
+
+    device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    temp_dir: Optional[str] = None
     work_root = input_path
-    if os.path.isfile(input_path) and input_path.lower().endswith(".zip"):
+    input_path_resolved = os.path.abspath(input_path)
+
+    if os.path.isfile(input_path_resolved) and input_path_resolved.lower().endswith(".zip"):
         temp_dir = tempfile.mkdtemp(prefix="ctzip_")
-        with zipfile.ZipFile(input_path, "r") as zf:
+        with zipfile.ZipFile(input_path_resolved, "r") as zf:
             zf.extractall(temp_dir)
         work_root = temp_dir
+    elif os.path.isdir(input_path_resolved):
+        work_root = input_path_resolved
+    else:
+        raise FileNotFoundError(f"Input path does not exist or unsupported format: {input_path}")
 
     patient_dirs = _list_patient_dirs(work_root)
     if not patient_dirs:
-        subdirs = [os.path.join(work_root, d) for d in os.listdir(work_root) if os.path.isdir(os.path.join(work_root, d))]
+        subdirs = [
+            os.path.join(work_root, d)
+            for d in os.listdir(work_root)
+            if os.path.isdir(os.path.join(work_root, d))
+        ]
         for d in subdirs:
             patient_dirs.extend(_list_patient_dirs(d))
         patient_dirs = sorted(set(patient_dirs))
@@ -1566,7 +1589,8 @@ def main():
     if not patient_dirs:
         rows: List[Dict[str, Any]] = []
         xlsx_bytes = rows_to_xlsx_bytes(rows)
-        if temp_dir: shutil.rmtree(temp_dir, ignore_errors=True)
+        if temp_dir and cleanup:
+            shutil.rmtree(temp_dir, ignore_errors=True)
         return xlsx_bytes
 
     zoo = ModelZoo(MODELS, device=device, profile=profile)
@@ -1576,9 +1600,36 @@ def main():
         rows.append(row)
 
     xlsx_bytes = rows_to_xlsx_bytes(rows)
-    if temp_dir: shutil.rmtree(temp_dir, ignore_errors=True)
+    if temp_dir and cleanup:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
     return xlsx_bytes
 
+
+def main():
+    parser = argparse.ArgumentParser(description="Run CT inference pipeline")
+    parser.add_argument("input", help="Path to DICOM directory or ZIP archive")
+    parser.add_argument("--profile", default="fast_debug", choices=list(RECOMMENDED_PROFILES.keys()), help="Inference profile")
+    parser.add_argument("--threshold", type=float, default=0.55, help="Decision threshold")
+    parser.add_argument("--output", help="Optional path to save XLSX output")
+
+    args = parser.parse_args()
+
+    xlsx_bytes = run_inference_from_path(
+        input_path=args.input,
+        profile=args.profile,
+        thr=args.threshold,
+    )
+
+    if args.output:
+        with open(args.output, "wb") as fh:
+            fh.write(xlsx_bytes)
+    else:
+        # If no output path specified, write to stdout as base64 string to avoid binary data issues
+        b64 = base64.b64encode(xlsx_bytes).decode("utf-8")
+        print(b64)
+
+    return 0
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
