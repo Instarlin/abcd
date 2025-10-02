@@ -1,10 +1,11 @@
 import logging
+import os
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from .container_adapter import InferenceRequest, InferenceResponse, InferenceService
+from .container_adapter import DEFAULT_PROFILE, DEFAULT_THRESHOLD, InferenceRequest, InferenceResponse, InferenceService
 
 logger = logging.getLogger("ml.server")
 logging.basicConfig(level=logging.INFO)
@@ -17,8 +18,8 @@ class InferencePayload(BaseModel):
     job_uuid: str = Field(..., description="Job UUID")
     input_object: str = Field(..., description="MinIO object containing input data")
     output_object: Optional[str] = Field(None, description="Desired output object path in MinIO")
-    profile: str = Field("balanced", description="Inference profile")
-    threshold: float = Field(0.55, description="Decision threshold")
+    profile: str = Field(DEFAULT_PROFILE, description="Inference profile")
+    threshold: float = Field(DEFAULT_THRESHOLD, description="Decision threshold")
 
 
 class InferenceResult(BaseModel):

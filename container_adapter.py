@@ -7,11 +7,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from . import run_inference
+import httpx
 
+from . import run_inference
 from . import minio_utils
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_PROFILE = os.getenv("ML_DEFAULT_PROFILE", "fast_debug")
+DEFAULT_THRESHOLD = float(os.getenv("ML_DECISION_THRESHOLD", "0.55"))
 
 
 @dataclass
@@ -19,8 +23,8 @@ class InferenceRequest:
     job_uuid: str
     input_object: str
     output_object: Optional[str] = None
-    profile: str = "balanced"
-    threshold: float = 0.55
+    profile: str = DEFAULT_PROFILE
+    threshold: float = DEFAULT_THRESHOLD
 
 
 @dataclass
@@ -34,19 +38,39 @@ class InferenceResponse:
 class InferenceService:
     def __init__(self, output_dir: str = "jobs/results") -> None:
         self.output_dir = output_dir.rstrip("/")
+        self.backend_url = os.getenv("BACKEND_URL", "http://backend:8000")
+        self.backend_token = os.getenv("ML_SERVICE_TOKEN")
 
     async def run(self, request: InferenceRequest) -> InferenceResponse:
-        return await asyncio.to_thread(self._run_sync, request)
+        logger.info(
+            "Starting inference job %s | profile=%s threshold=%s",
+            request.job_uuid,
+            request.profile,
+            request.threshold,
+        )
+
+        result = await asyncio.to_thread(self._run_sync, request)
+
+        logger.info(
+            "Inference job %s completed | object=%s | size=%s bytes | duration=%.2fs",
+            result.job_uuid,
+            result.output_object,
+            result.file_size,
+            result.duration_seconds,
+        )
+
+        await self._notify_backend(result)
+        return result
 
     def _run_sync(self, request: InferenceRequest) -> InferenceResponse:
         start = time.perf_counter()
 
         with tempfile.TemporaryDirectory(prefix="ml_service_") as tmpdir:
             local_input = os.path.join(tmpdir, Path(request.input_object).name or "input")
-            logger.info("Downloading %s to %s", request.input_object, local_input)
+            logger.info("Job %s: downloading input %s", request.job_uuid, request.input_object)
             minio_utils.download_object(request.input_object, local_input)
 
-            logger.info("Running inference for %s", request.job_uuid)
+            logger.info("Job %s: running model", request.job_uuid)
             xlsx_bytes = run_inference.run_inference_from_path(
                 input_path=local_input,
                 profile=request.profile,
@@ -65,8 +89,6 @@ class InferenceService:
             )
 
         duration = time.perf_counter() - start
-        logger.info("Inference for %s completed in %.2fs", request.job_uuid, duration)
-
         return InferenceResponse(
             job_uuid=request.job_uuid,
             output_object=stored_object,
@@ -76,3 +98,25 @@ class InferenceService:
 
     def _default_output_path(self, job_uuid: str) -> str:
         return f"{self.output_dir}/{job_uuid}/result.xlsx"
+
+    async def _notify_backend(self, result: InferenceResponse) -> None:
+        payload = {
+            "status": "succeeded",
+            "output_object": result.output_object,
+            "file_size": result.file_size,
+            "file_name": os.path.basename(result.output_object),
+        }
+
+        headers = {}
+        if self.backend_token:
+            headers["Authorization"] = f"Bearer {self.backend_token}"
+
+        url = f"{self.backend_url}/internal/jobs/{result.job_uuid}/completion"
+
+        async with httpx.AsyncClient(timeout=30) as client:
+            try:
+                response = await client.post(url, json=payload, headers=headers)
+                response.raise_for_status()
+                logger.info("Job %s: backend notified successfully", result.job_uuid)
+            except httpx.HTTPError as exc:
+                logger.exception("Job %s: backend notification failed", result.job_uuid)
