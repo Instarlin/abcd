@@ -40,8 +40,8 @@ except ModuleNotFoundError:  # packaged version where dinov3 lives inside ml
 BASE_DIR = Path(__file__).resolve().parent
 MODELS = [
     ("covid19",      str(BASE_DIR / "weights/model")),
-    ("aneurysm_TAA", str(BASE_DIR / "weights/model")),
-    ("pleural_eff",  str(BASE_DIR / "weights/model")),
+    ("hydrothrorax", str(BASE_DIR / "weights/model_hydrothrorax.pth")),
+    ("cancer",       str(BASE_DIR / "weights/model_cancer.pth")),
     ("medDINOv3",    str(BASE_DIR / "weights/model_meddinov3.pth")),
 ]
 

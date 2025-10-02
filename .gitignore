@@ -1,3 +1,5 @@
 model
 stats.npz
 model_meddinov3.pth
+model_cancer.pth
+model_hydrothrorax.pth
